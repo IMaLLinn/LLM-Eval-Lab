@@ -1,0 +1,4 @@
+/data/questions.jsonl text eol=lf
+/data/dev.jsonl text eol=lf
+/data/anchors.jsonl text eol=lf
+/data/dataset_manifest.json text eol=lf

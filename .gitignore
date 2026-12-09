@@ -6,6 +6,8 @@ __pycache__/
 !/CALIBRATION.md
 .env.*
 /apikey.txt
+/bailiankey.txt
+/deepseekkey.txt
 *.key
 *.pem
 *.py[cod]
@@ -15,3 +17,5 @@ __pycache__/
 /data/private/
 /*results_*.jsonl
 /runs/
+
+data/holdout_locked.jsonl

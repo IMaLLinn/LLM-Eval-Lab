@@ -1,0 +1,33 @@
+{
+  "dataset_version": "v1.1-draft-80dev-20holdout-30anchor",
+  "hash_format": "SHA-256 over UTF-8 bytes with LF line endings",
+  "files": {
+    "dev": {
+      "path": "data/dev.jsonl",
+      "count": 80,
+      "sha256": "7f8429a34ad15caca45700eff418a3c47595104765357024bfae426cffb18e5c",
+      "by_category": {
+        "support": 40,
+        "code": 24,
+        "knowledge": 16
+      },
+      "by_eval_type": {
+        "regression": 63,
+        "capability": 17
+      }
+    },
+    "anchors": {
+      "path": "data/anchors.jsonl",
+      "count": 30,
+      "sha256": "ea7646a4e36e2a78aad185c1194cc92d9401467d9bde0b332bf1b7da5162a3cd"
+    }
+  },
+  "holdout_quota": {
+    "count": 20,
+    "by_category": {
+      "support": 10,
+      "code": 6,
+      "knowledge": 4
+    }
+  }
+}
