@@ -8,6 +8,7 @@ import argparse
 from pathlib import Path
 from decimal import Decimal
 GRADER_VERSION = "v0.2"
+CODE_VERSION = "v0.3"
 NUMERIC_VERSION = "v0.3"
 JUDGE_MODEL = "deepseek-v4-pro"
 NUMBER = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -73,6 +74,11 @@ def grade_format(record):
                 isinstance(v, str)
                 for v in data.values()
             )
+
+    if "max_sentences" in spec:
+        sentences = re.split(r"[。！？!?]+|\.(?=\s|$)", answer.strip())
+        if not 1 <= sum(bool(part.strip()) for part in sentences) <= spec["max_sentences"]:
+            return False
 
     if "max_words" in spec:
         return len(answer.split()) <= spec["max_words"]
@@ -188,7 +194,8 @@ def grade_code(record, review_code=False):
     test_data = {
         "code": code,
         "entrypoint": record["entrypoint"],
-        "test_cases": record["test_cases"]
+        "test_cases": record["test_cases"],
+        "fresh_return_arg": record.get("fresh_return_arg")
     }
 
     runner = """
@@ -201,6 +208,20 @@ data = json.load(sys.stdin)
 namespace = {}
 passed = 0
 total = len(data["test_cases"])
+fresh_return_arg = data["fresh_return_arg"]
+
+def same_value(actual, expected):
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(same_value(a, b) for a, b in zip(actual, expected))
+    if isinstance(expected, dict):
+        return (
+            actual.keys() == expected.keys()
+            and all(type(key) is str for key in actual)
+            and all(same_value(actual[key], value) for key, value in expected.items())
+        )
+    return actual == expected
 
 try:
     with contextlib.redirect_stdout(io.StringIO()):
@@ -210,12 +231,14 @@ try:
 
         for case in data["test_cases"]:
             try:
-                actual = func(*case["args"])
+                args = case["args"]
+                actual = func(*args)
                 expected = case["expected"]
 
                 if (
-                    type(actual) is type(expected)
-                    and actual == expected
+                    same_value(actual, expected)
+                    and (fresh_return_arg is None or actual is not args[fresh_return_arg])
+                    and ("args_after" not in case or same_value(args, case["args_after"]))
                 ):
                     passed += 1
 
@@ -324,7 +347,7 @@ def grade_results(filename, split="dev", review_code=False):
 
                     if grading["pass"]:
                         passed += 1
-                version = NUMERIC_VERSION if record["grader_type"] == "numeric" else GRADER_VERSION
+                version = {"numeric": NUMERIC_VERSION, "unit_test": CODE_VERSION}.get(record["grader_type"], GRADER_VERSION)
                 record["grader_version"] = version
                 record["grading"] = grading
 

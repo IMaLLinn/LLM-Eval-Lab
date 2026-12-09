@@ -1,12 +1,17 @@
+import argparse
 import json
-import sys
 
-def calculate(filename):
+def calculate(filename, exclude_calibration_overlap=False):
     groups = {}
 
     with open(filename, "r", encoding="utf-8") as f:
         for line in f:
             record = json.loads(line)
+            if exclude_calibration_overlap:
+                if type(record.get("calibration_overlap")) is not bool:
+                    raise ValueError("结果缺少校准重叠标记，无法计算非重叠分片")
+                if record["calibration_overlap"]:
+                    continue
 
             question_id = record["id"]
             result = record["grading"]["pass"]
@@ -50,4 +55,8 @@ def calculate(filename):
         print(f"pass^3: {all3 / total:.2%}")
 
 if __name__ == "__main__":
-    calculate(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("filename")
+    parser.add_argument("--exclude-calibration-overlap", action="store_true")
+    args = parser.parse_args()
+    calculate(args.filename, args.exclude_calibration_overlap)

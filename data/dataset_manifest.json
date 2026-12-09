@@ -1,11 +1,17 @@
 {
-  "dataset_version": "v1.1-draft-80dev-20holdout-30anchor",
+  "dataset_version": "v1.2",
+  "rubric_version": "v0.3",
   "hash_format": "SHA-256 over UTF-8 bytes with LF line endings",
+  "source": {
+    "path": "data/questions.jsonl",
+    "count": 110,
+    "sha256": "4fefc7571cf4eb821a2bc99008158bf0ca2400ed2669b5f595f227853ce59f32"
+  },
   "files": {
     "dev": {
       "path": "data/dev.jsonl",
       "count": 80,
-      "sha256": "7f8429a34ad15caca45700eff418a3c47595104765357024bfae426cffb18e5c",
+      "sha256": "09cfa71b22e72f54331b8b1b91c715be74dc2553a55e63db8e2078f75eb14d73",
       "by_category": {
         "support": 40,
         "code": 24,
@@ -14,12 +20,21 @@
       "by_eval_type": {
         "regression": 63,
         "capability": 17
-      }
+      },
+      "by_review_status": {
+        "reviewed": 80
+      },
+      "calibration_overlap_count": 14,
+      "calibration_nonoverlap_count": 66
     },
     "anchors": {
       "path": "data/anchors.jsonl",
       "count": 30,
-      "sha256": "ea7646a4e36e2a78aad185c1194cc92d9401467d9bde0b332bf1b7da5162a3cd"
+      "sha256": "ed845973a48c14e0d98e1f9d2a066403e0407bbcb8e54aa0c372649a8d1233a8",
+      "by_review_status": {
+        "reviewed": 30
+      },
+      "ambiguity_count": 6
     }
   },
   "holdout_quota": {

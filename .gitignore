@@ -4,6 +4,7 @@ __pycache__/
 *.[mM][dD]
 !/README.md
 !/CALIBRATION.md
+!/DATASET_AUDIT.md
 .env.*
 /apikey.txt
 /bailiankey.txt
