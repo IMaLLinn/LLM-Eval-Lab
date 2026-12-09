@@ -33,6 +33,7 @@ MODELS = {
     "deepseek-v4-pro": ("deepseek", {"offpeak": (0.15, 4.5, 13.5), "peak": (0.30, 9, 27)}),
     "qwen-plus": ("bailian", {"standard": (0.8, 0.8, 2)}),
     "qwen-plus-2025-12-01": ("bailian", {"standard": (0.8, 0.8, 2)}),
+    "qwen-flash-2025-07-28": ("bailian", {"standard": (0.15, 0.15, 1.5)}),
 }
 RETRY_HTTP = {408, 429, 500, 502, 503, 504}
 

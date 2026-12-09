@@ -3,12 +3,20 @@ import re
 import sys
 import subprocess
 import tempfile
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
+from math import isfinite
+from types import SimpleNamespace
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from decimal import Decimal
-GRADER_VERSION = "v0.2"
-CODE_VERSION = "v0.3"
+from callmodel import MODELS, PROVIDERS, PRICE_VERSION, request_model
+
+ROOT = Path(__file__).resolve().parent.parent
+GRADER_VERSION = "v0.3"
+CODE_VERSION = "v0.4"
 NUMERIC_VERSION = "v0.3"
 JUDGE_MODEL = "deepseek-v4-pro"
 NUMBER = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -88,10 +96,7 @@ def grade_format(record):
 
     return True
 
-def grade_with_llm(record):
-    with open(Path(__file__).resolve().parent.parent / "apikey.txt", "r", encoding="utf-8") as f:
-        api_key = f.read().strip()
-
+def judge_payload(record, model):
     system_prompt = """
 You are an evaluator.
 
@@ -119,55 +124,86 @@ Return only a JSON object with:
         "answer": record["answer"]
     }
 
-    payload = {
-        "model": JUDGE_MODEL,
+    provider, _ = MODELS[model]
+    return {
+        "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": json.dumps(judge_input, ensure_ascii=False)
-            }
+            {"role": "user", "content": json.dumps(judge_input, ensure_ascii=False)},
         ],
-        "thinking": {"type": "disabled"},
+        **PROVIDERS[provider]["thinking"],
         "response_format": {"type": "json_object"},
         "max_tokens": 256,
-        "temperature": 0
+        "temperature": 0,
     }
 
+
+class JudgeFailure(ValueError):
+    def __init__(self, detail, attempts):
+        super().__init__(detail)
+        self.attempts = attempts
+
+
+def grade_with_llm(record, model=JUDGE_MODEL, max_attempts=2):
+    provider, prices = MODELS[model]
+    config = PROVIDERS[provider]
+    key_path = ROOT / config["key_file"]
+    if provider == "deepseek" and not key_path.is_file():
+        key_path = ROOT / "apikey.txt"
+    api_key = key_path.read_text(encoding="utf-8-sig").strip()
+    if not api_key or any(char.isspace() for char in api_key):
+        raise ValueError("Judge 密钥文件应仅包含一个 API Key")
+
     request = Request(
-        "https://api.deepseek.com/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        },
-        method="POST"
+        config["url"],
+        data=json.dumps(judge_payload(record, model)).encode("utf-8"),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
     )
+    args = SimpleNamespace(max_attempts=max_attempts, price_period=None)
+    answer, usage, _, actual_model, request_id, attempts = request_model(request, provider, args, prices)
+    if attempts[-1]["status"] != "success":
+        raise JudgeFailure(attempts[-1]["error"], attempts)
 
-    with urlopen(request, timeout=30) as response:
-        result = json.load(response)
-
-    choice = result["choices"][0]
-
-    if choice["finish_reason"] != "stop":
-        raise ValueError("Judge 回答未正常完成")
-
-    judgment = json.loads(choice["message"]["content"])
-
+    try:
+        judgment = json.loads(answer, object_pairs_hook=check_duplicate_keys)
+    except (ValueError, TypeError) as exc:
+        raise JudgeFailure("invalid_judge_json", attempts) from exc
     if (
-        type(judgment.get("content_pass")) is not bool
+        not isinstance(judgment, dict)
+        or type(judgment.get("content_pass")) is not bool
         or not isinstance(judgment.get("reason"), str)
     ):
-        raise ValueError("Judge 返回的评分格式错误")
+        raise JudgeFailure("invalid_judge_fields", attempts)
 
     return {
         "content_pass": judgment["content_pass"],
         "format_pass": None,
         "pass": judgment["content_pass"],
-        "reason": judgment["reason"]
+        "reason": judgment["reason"],
+        "judge_response_model": actual_model,
+        "judge_request_id": request_id,
+        "judge_usage": usage,
+        "judge_attempts": attempts,
+        "judge_price_version": PRICE_VERSION,
     }
 
-def grade_code(record, review_code=False):
+
+def sandbox_command(runner):
+    return [
+        "wsl.exe", "-d", "Ubuntu", "--cd", "/", "--exec",
+        "/usr/bin/prlimit", "--cpu=6", "--as=268435456", "--nproc=96", "--nofile=32", "--",
+        "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
+        "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
+        "--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64",
+        "--dir", "/usr/bin", "--ro-bind", "/usr/bin/python3", "/usr/bin/python3",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "/usr/bin/python3", "-I", "-S", "-c", runner,
+    ]
+
+
+def grade_code(record, review_code=False, sandboxed_code=False):
     answer = record["answer"].strip()
 
     match = re.fullmatch(
@@ -183,7 +219,9 @@ def grade_code(record, review_code=False):
         print(f"\n待执行代码：{record['id']}")
         print(code)
 
-    if not review_code or input("确认代码安全后输入 y 执行：").strip().lower() != "y":
+    if (review_code and input("确认代码安全后输入 y 执行：").strip().lower() != "y") or (
+        not review_code and not sandboxed_code
+    ):
         return {
             "content_pass": None,
             "format_pass": format_pass,
@@ -195,7 +233,8 @@ def grade_code(record, review_code=False):
         "code": code,
         "entrypoint": record["entrypoint"],
         "test_cases": record["test_cases"],
-        "fresh_return_arg": record.get("fresh_return_arg")
+        "fresh_return_arg": record.get("fresh_return_arg"),
+        "sandboxed": sandboxed_code,
     }
 
     runner = """
@@ -205,6 +244,10 @@ import contextlib
 import io
 
 data = json.load(sys.stdin)
+if data["sandboxed"]:
+    import resource
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+
 namespace = {}
 passed = 0
 total = len(data["test_cases"])
@@ -224,7 +267,7 @@ def same_value(actual, expected):
     return actual == expected
 
 try:
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         exec(data["code"], namespace)
 
         func = namespace[data["entrypoint"]]
@@ -255,14 +298,17 @@ print(json.dumps({
 """
 
     try:
-        with tempfile.TemporaryDirectory() as temp_dir:
+        command = sandbox_command(runner) if sandboxed_code else [sys.executable, "-I", "-c", runner]
+        workdir = nullcontext(tempfile.gettempdir()) if sandboxed_code else tempfile.TemporaryDirectory()
+        with workdir as temp_dir:
             result = subprocess.run(
-                [sys.executable, "-I", "-c", runner],
+                command,
                 input=json.dumps(test_data),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=temp_dir,
-                timeout=10
+                timeout=20 if sandboxed_code else 10,
             )
 
         if result.returncode != 0:
@@ -280,7 +326,8 @@ print(json.dumps({
             "format_pass": format_pass,
             "pass": content_pass and format_pass,
             "tests_passed": scores["passed"],
-            "tests_total": scores["total"]
+            "tests_total": scores["total"],
+            "code_backend": "wsl-bwrap" if sandboxed_code else "local-reviewed"
         }
 
     except subprocess.TimeoutExpired:
@@ -300,96 +347,176 @@ print(json.dumps({
             "reason": str(e)
         }
 
-def grade_results(filename, split="dev", review_code=False):
+def check_code_sandbox():
+    probe = """
+import os
+assert all(not os.path.exists(path) for path in ("/mnt/c", "/home", "/init", "/run"))
+assert set(os.environ) <= {"LC_CTYPE", "PWD"}
+with open("/proc/net/dev", encoding="utf-8") as f:
+    assert {line.split(":")[0].strip() for line in f if ":" in line} <= {"lo"}
+print("isolated")
+"""
+    result = subprocess.run(sandbox_command(probe), capture_output=True, encoding="utf-8",
+                            errors="replace", timeout=20)
+    if result.returncode or result.stdout.strip() != "isolated":
+        raise RuntimeError("WSL 代码隔离探针失败，已停止代码执行")
+
+
+def judge_budget(rows, model, attempts):
+    _, prices = MODELS[model]
+    input_rate = max(rates[1] for rates in prices.values())
+    output_rate = max(rates[2] for rates in prices.values())
+    total = 0.0
+    for row in rows:
+        payload = judge_payload(row, model)
+        input_limit = len(json.dumps(payload["messages"], ensure_ascii=False).encode("utf-8")) + 256
+        total += input_limit * input_rate + payload["max_tokens"] * output_rate
+    return total * attempts / 1_000_000
+
+
+def grade_results(filename, split="dev", review_code=False, *, sandboxed_code=False, offline=False,
+                  resume=False, judge_model=JUDGE_MODEL, judge_attempts=2,
+                  judge_budget_cny=None, output=None, workers=1):
     input_path = Path(filename)
-    output_path = input_path.with_name("graded_" + input_path.name)
+    output_path = Path(output) if output else input_path.with_name("graded_" + input_path.name)
+    if output_path.resolve() == input_path.resolve():
+        raise ValueError("评分输出不能覆盖原始回答")
+    if review_code and workers != 1:
+        raise ValueError("逐条人工确认只能使用单工作线程")
 
-    total = 0
-    scored = 0
-    passed = 0
+    def key(row):
+        return row["id"], row.get("trial")
 
-    with open(input_path, "r", encoding="utf-8") as f:
-        with open(output_path, "w", encoding="utf-8") as output:
-            for line in f:
-                if not line.strip():
-                    continue
+    with input_path.open(encoding="utf-8") as file:
+        rows = [json.loads(line) for line in file if line.strip()]
+    rows = [row for row in rows if row.get("split") == split]
+    raw = {key(row): row for row in rows}
+    if len(raw) != len(rows):
+        raise ValueError("评分输入含重复题目和试次")
 
-                record = json.loads(line)
+    completed = {}
+    if output_path.exists():
+        if not resume:
+            raise FileExistsError("评分输出已存在，补评请使用 --resume")
+        with output_path.open(encoding="utf-8") as file:
+            for line in file:
+                previous = json.loads(line)
+                previous_key = key(previous)
+                original = raw.get(previous_key)
+                if previous_key in completed or original is None or any(
+                    previous.get(field) != value for field, value in original.items()
+                ):
+                    raise ValueError("已有评分与当前原始回答不匹配")
+                if previous["grader_type"] == "judge_rubric" and (
+                    previous["grading"].get("judge_attempts") or
+                    previous["status"] == "success" and type(previous["grading"]["pass"]) is bool
+                ) and previous.get("judge_model") != judge_model:
+                    raise ValueError("补评时不能更换已经使用的 Judge 模型")
+                completed[previous_key] = previous
 
-                if record.get("split") != split:
-                    continue
+    pending = []
+    for row in rows:
+        previous = completed.get(key(row))
+        if previous is None or (previous["grading"]["pass"] is None and not (
+            offline and row["grader_type"] == "judge_rubric"
+        )):
+            pending.append(row)
 
-                total += 1
+    judge_rows = [row for row in pending if row["status"] == "success" and row["grader_type"] == "judge_rubric"]
+    if judge_rows and not offline and judge_budget_cny is not None:
+        estimate = judge_budget(judge_rows, judge_model, judge_attempts)
+        if estimate > judge_budget_cny:
+            raise ValueError(f"Judge 预估 ¥{estimate:.6f} 超过本次预算 ¥{judge_budget_cny:.6f}")
+        print(f"{judge_model}：待 Judge {len(judge_rows)} 条，最多 {len(judge_rows) * judge_attempts} 次尝试，预估 ¥{estimate:.6f}")
+    if sandboxed_code and any(row["status"] == "success" and row["grader_type"] == "unit_test" for row in pending):
+        check_code_sandbox()
 
-                if record["status"] != "success":
-                    grading = {"pass": None}
+    def grade_one(record):
+        grade_type = record["grader_type"]
+        record = dict(record)
+        if record["status"] != "success":
+            grading = {
+                "content_pass": None, "format_pass": None, "pass": False,
+                "error_type": "model_request_failure",
+            }
+        elif grade_type == "judge_rubric":
+            format_pass = grade_format(record)
+            if offline:
+                grading = {"content_pass": None, "format_pass": format_pass,
+                           "pass": None, "error_type": "judge_pending"}
+            else:
+                try:
+                    grading = grade_with_llm(record, judge_model, judge_attempts)
+                    grading["format_pass"] = format_pass
+                    grading["pass"] = grading["content_pass"] and format_pass
+                except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError, FileNotFoundError) as exc:
+                    if isinstance(exc, JudgeFailure):
+                        detail = str(exc)
+                    elif isinstance(exc, HTTPError):
+                        detail = f"HTTP {exc.code}"
+                    else:
+                        detail = type(exc).__name__
+                    grading = {
+                        "content_pass": None, "format_pass": format_pass, "pass": None,
+                        "error_type": "judge_failure", "error_detail": detail,
+                        "judge_attempts": getattr(exc, "attempts", []),
+                    }
+        elif grade_type == "unit_test":
+            grading = grade_code(record, review_code, sandboxed_code)
+        elif grade_type == "numeric":
+            grading = grade_numeric(record["answer"], record["expected"])
+        else:
+            grading = {"pass": None}
 
-                elif record["grader_type"] == "judge_rubric":
-                    grading = grade_with_llm(record)
-                    grading["format_pass"] = grade_format(record)
-                    grading["pass"] = (
-                        grading["content_pass"]
-                        and grading["format_pass"]
-                    )
+        previous = completed.get(key(record))
+        if previous is not None and "judge_attempts" in grading:
+            grading["judge_attempts"] = previous["grading"].get("judge_attempts", []) + grading["judge_attempts"]
+        record["grader_version"] = {"numeric": NUMERIC_VERSION, "unit_test": CODE_VERSION}.get(grade_type, GRADER_VERSION)
+        record["grading"] = grading
+        if grade_type == "judge_rubric":
+            record["judge_model"] = judge_model
+        return record
 
-                elif record["grader_type"] == "unit_test":
-                    grading = grade_code(record, review_code)
-                elif record["grader_type"] == "numeric":
-                    grading = grade_numeric(
-                        record["answer"],
-                        record["expected"]
-                    )
-                else:
-                    grading = {"pass": None}
+    def checkpoint():
+        temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+        with temporary.open("w", encoding="utf-8", newline="\n") as file:
+            for row in rows:
+                if key(row) in completed:
+                    file.write(json.dumps(completed[key(row)], ensure_ascii=False) + "\n")
+        temporary.replace(output_path)
 
-                if grading["pass"] is not None:
-                    scored += 1
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for record in pool.map(grade_one, pending):
+            completed[key(record)] = record
+            checkpoint()
+    if not output_path.exists():
+        checkpoint()
 
-                    if grading["pass"]:
-                        passed += 1
-                version = {"numeric": NUMERIC_VERSION, "unit_test": CODE_VERSION}.get(record["grader_type"], GRADER_VERSION)
-                record["grader_version"] = version
-                record["grading"] = grading
+    scored = [row["grading"]["pass"] for row in completed.values() if row["grading"]["pass"] is not None]
+    print(f"评分输出：{output_path}")
+    print(f"总题数：{len(rows)}，已评分：{len(scored)}，通过：{sum(scored)}，未评分：{len(rows) - len(scored)}")
 
-                if record["grader_type"] == "judge_rubric":
-                    record["judge_model"] = JUDGE_MODEL                
-
-                output.write(
-                    json.dumps(record, ensure_ascii=False) + "\n"
-                )
-
-    print("总题数：", total)
-    print("已评分：", scored)
-    print("通过数：", passed)
-    print("未通过：", scored - passed)
-    print("未评分：", total - scored)
-
-    if total > 0:
-        print(f"评分覆盖率：{scored / total:.2%}")
-
-    if scored > 0:
-        print(f"有效评分通过率：{passed / scored:.2%}")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-
     parser.add_argument("filename")
-
-    parser.add_argument(
-        "--split",
-        default="dev",
-        choices=["dev", "test"]
-    )
-
-    parser.add_argument(
-        "--review-code",
-        action="store_true"
-    )
-
+    parser.add_argument("--split", default="dev", choices=["dev", "test"])
+    parser.add_argument("--review-code", action="store_true")
+    parser.add_argument("--sandboxed-code", action="store_true")
+    parser.add_argument("--offline", action="store_true", help="暂缓 Judge，只处理本地评分")
+    parser.add_argument("--resume", action="store_true", help="保留已完成评分，只补评缺失项")
+    parser.add_argument("--output")
+    parser.add_argument("--judge-model", default=JUDGE_MODEL, choices=MODELS)
+    parser.add_argument("--judge-attempts", type=int, default=2, choices=(1, 2, 3))
+    parser.add_argument("--judge-budget-cny", type=float)
+    parser.add_argument("--workers", type=int, default=1, choices=range(1, 9))
     args = parser.parse_args()
+    if not args.offline and (args.judge_budget_cny is None or not isfinite(args.judge_budget_cny)
+                             or args.judge_budget_cny <= 0):
+        parser.error("在线 Judge 必须指定正数 --judge-budget-cny")
 
     grade_results(
-        args.filename,
-        args.split,
-        args.review_code
+        args.filename, args.split, args.review_code, sandboxed_code=args.sandboxed_code,
+        offline=args.offline, resume=args.resume, output=args.output, judge_model=args.judge_model,
+        judge_attempts=args.judge_attempts, judge_budget_cny=args.judge_budget_cny, workers=args.workers,
     )
