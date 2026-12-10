@@ -6,6 +6,7 @@ __pycache__/
 !/CALIBRATION.md
 !/DATASET_AUDIT.md
 !/reports/baseline_v1.md
+!/reports/agent_v1.md
 .env.*
 /apikey.txt
 /bailiankey.txt
