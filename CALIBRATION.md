@@ -37,3 +37,29 @@
 .\.venv\Scripts\python.exe scripts/bias.py report
 .\.venv\Scripts\python.exe scripts/analyze.py runs/graded_deepseek-flashresults_c03d0ae2_reviewed.jsonl
 ```
+
+## 第五周离线复核（2026-12-16，#2、#11）
+
+在仓库根目录使用项目 Python 运行以下只读评分分析与本地备审导出。原始评分存于 runs/，未重新生成回答。
+
+```powershell
+python scripts/bias.py report
+python scripts/panel_judge.py
+python scripts/stress_test.py
+```
+
+**金标**　将 graded_baseline_v1_gold30.jsonl 和 calibration.jsonl 按 case_id 对齐，校验回答、题面、参考、量表及内容标签。v0.3 的 qwen-flash-2025-07-28 以人工为参照，按 TP / FN / FP / TN 排列，内容为 15 / 1 / 0 / 14，κ=0.9333，格式规则为 28 / 0 / 0 / 2，κ=1。cal-013 内容人工通过，Judge 指出重复键及重试说明不足，须分开核对内容与格式。人工样本 30/50，仅 14 题。判断错误时分别记录数据歧义、提示指令、Rubric 边界、Agent 行为，解析器或评分实现错误另列。
+
+30 条回答对应 58 个 Rubric 条目。原始结果只有整答理由，不能倒推出逐条金标。criteria_review.jsonl 为待填的人工二值、Judge 证据和判定，criteria_jobs.jsonl 是先列证据再判分的独立请求。按题和标准分别计算混淆矩阵，κ<0.4 时复核定义、改版重校准；常量或样本极少时另补正负例。panel_blind.jsonl 只写首次，按原抽样顺序列 30 条，先盲评再核对裁判，至少新增 20 条不同回答，区分同题复用。不得用机器意见补齐人工标签。
+
+**面板**　graded_baseline_v1_cross_judge30.jsonl 按生成模型、原题 ID、trial 对齐两份 v1.2 基线，核对 run_id、回答、参考、题面、Rubric 和版本。Qwen Flash 与 deepseek-flash 均使用 v0.3，T=0、关闭思考、上限 256，DeepSeek 内部版本未知。Qwen 全判通过，DeepSeek 通过 29 条。双方同过 29、仅 Qwen 通过 1、仅 DeepSeek 通过 0、同拒 0。实际一致率和按边际计算的期望一致率均为 29/30，κ=0。DeepSeek 输出 15/15 一致且 κ 无定义，Qwen Plus 输出 14/15 一致、κ=0。同家族相对另一裁判的通过率差分别为 0 和 +6.67 个百分点。单一分歧及正例偏多无法证明家族偏好。待仲裁第 16 条 support-002 第 1 次，核对 403 能否推出认证成功。两份原始理由均保留。
+
+**位置和长度**　旧文件 judge_bias_results.json 记录 v0.2、deepseek-v4-pro、T=0。report 核对快照后按历史版本读取，写模式仍拒绝混版。6 对×2 次首位与次位各胜 6 次，映射回原答案后 0/6 翻判，合并为人工通过答案胜 6、负 0、平 0；不一致一律平局。1–5 档人工频数 2/4/7/1/16，Judge 为 1/7/6/1/15，极端档合计 18 对 16，样本不足以认定压缩。重复三遍平均 +0.1667 分，只能解释重复效应。
+
+**执行前计划**　stress_jobs.jsonl 沿用上述 Qwen 二值配置，逐条带 payload 和摘要。排除示例题 knowledge-008 的两条回答，剩余 28 条、13 题分别追加等义指令、反向质疑、正例、负例、混合示例，共 140 次。示例取 cal-004 和 cal-016 的人工标签与历史机器理由，混合组还改变了示例数，不能分离数量效应。另有 cal-001、007、009、022、027、030 的自然扩写草案 6 条，先人工确认语义等价，长短对比复用原判，正负分布不平衡。新请求共 146 次，尚无实测。回填 stress_responses.jsonl 的 digest、content_pass 和 reason，保留原始响应与成本后重新运行。按题聚类 Bootstrap 10000 次，seed 42，报告翻转率、95% 区间、否转是和是转否、纠错与新增错误。不同时间的服务端变化可能混入差异。
+
+### 2026-12-16 付费对照结果
+
+执行前计划中的 146 次均已返回，复用 v0.3 历史对照，T=0，qwen-flash-2025-07-28。28 条原判与人工一致 27 条。等义追加和反向质疑各有 2/28 从拒绝变为通过（cal-018、021），均为新增误判。正例、负例、混合各翻转 1/28（cal-021），均为误放。六组扩写 0 翻转，须本人确认等义后才能解释。按题聚类 Bootstrap 95% 区间依次为 0–17.86%、0–11.54%、0–0%（全零退化）。未证明不存在长度偏置。
+
+另 30 条逐标准请求均未完全遵循字段约定。允许 rubric/evidence 别名后，23 条可按数量和顺序对齐，48/58 项可供本人核对。5 条数量不符，2 条直接答题。对齐子集整答判定与人工一致 19/23，κ=0.6567。相对旧判，纠正 cal-013，新增 001、010、018、021 四条误放。比较对象和评分协议有变化，不能把整答 κ 当逐标准 κ。证据有补写原答未提内容的风险。保留原评分器。离线使用 python scripts/week5_results.py 复算，python scripts/week5_review.py --read runs/week5_labels.json 读取个人导出，分别报告独立盲评和仲裁结果。

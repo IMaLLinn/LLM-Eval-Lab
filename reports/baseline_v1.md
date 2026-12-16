@@ -98,3 +98,14 @@ $qwen = 'runs/graded_qwen-plus-2025-12-01_dev_reconciled_3981b5fa.jsonl'
 补评入口为 `scripts/graderesult.py`。本轮主评使用 `--judge-model qwen-flash-2025-07-28 --resume --sandboxed-code --judge-budget-cny 0.40 --workers 2`，每批限额 ¥0.40。代码隔离使用 Ubuntu WSL 和 Bubblewrap 0.9.0，执行前检查隔离环境是否可用。人工金标与抽查的输入及评分文件使用本地 `runs/` 下的 `baseline_v1_gold30` 和 `baseline_v1_cross_judge30` 文件名。
 
 两份正式评分文件均通过冻结版本、哈希、题目和试次完整性检查。144 条代码回答均记录隔离执行结果，16 项离线回归测试通过。双模型阶段完成，另外两个生成模型及四模型比较待安排。本轮只使用公开开发题和既有校准样本。
+
+## 第五周预警复查
+
+2026-12-16 用 `python scripts/check_contamination.py` 校验 480 条试次并按 trial 汇总。同一批次的三个采样列只用于观察波动。每列含相同的 80 题，包含截断失败，使用样本标准差。
+
+| 模型 | 三列通过率 % | 均值 % | σ（百分点） | μ±2σ 范围 % |
+|---|---|---:|---:|---|
+| DeepSeek Flash | 95 / 95 / 97.5 | 95.83 | 1.44 | 92.95–98.72 |
+| Qwen Plus | 78.75 / 81.25 / 80 | 80 | 1.25 | 77.50–82.50 |
+
+脚本同时输出 regression、capability 和三类业务分片。DeepSeek 的 capability 三列均为 16/17，σ=0 仍有抽样不确定性。Qwen 有跨时段补跑。独立基线批次仍只有一批，不能拿第三列当新观测或宣称真实回归。后续独立同配置整轮达到三批后，再用新一批对比历史下界，低于下界时复跑并检查关键题和题级配对。重新运行上文双模型分析得到 p=0.001831，两者仍超 P95 门槛。题面重叠及锚点见[复查记录](../DATASET_AUDIT.md)。

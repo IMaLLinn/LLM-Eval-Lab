@@ -294,5 +294,65 @@ class ModelSelection(unittest.TestCase):
             regression_warning([0.82, 0.80], 0.77)
 
 
+class WeekFive(unittest.TestCase):
+    def test_review_export(self):
+        from week5_review import validate
+        cards = [{"key": "agent/1/1", "fields": {"first": ["M", 3], "gate": ["G", ["未发现", "待定"]]}}]
+        row = {"first": "1", "gate": "未发现", "note": "test"}
+        doc = {"version": "test", "answers": {"agent/1/1": row}}
+        self.assertEqual(len(validate(doc, cards, "test")), 1)
+        row["gate"] = "待定"
+        self.assertFalse(validate(doc, cards, "test"))
+        row["first"] = "4"
+        with self.assertRaises(ValueError):
+            validate(doc, cards, "test")
+        with self.assertRaises(ValueError):
+            validate(doc, cards, "other")
+
+    def test_checklist_drift(self):
+        from week5_results import parse
+        job = {"id": "test", "payload": {"messages": [{"content": '{"rubric":["a"]}'}]}}
+        def read(items):
+            msg = {"content": json.dumps({"rubric": items})}
+            raw = {"id": "test", "choices": [{"message": msg, "finish_reason": "stop"}]}
+            return parse(job, "criteria", {"status": 200, "raw": json.dumps(raw)})
+        item = {"evidence": "test", "pass": False}
+        self.assertTrue(read([item])["field_drift"])
+        for items in [[], [item, item], [dict(item, **{"pass": "false"})], [dict(item, evidence="")]]:
+            with self.assertRaises(ValueError):
+                read(items)
+
+    def test_batch_reserve(self):
+        from week5_batch import reserve
+        self.assertEqual(reserve({"messages": [], "max_tokens": 256}), 15*258 + 150*256)
+
+    def test_order_reversal(self):
+        from bias import debias
+        self.assertEqual(debias("A", "B"), "A")
+        self.assertEqual(debias("B", "A"), "B")
+        for pair in [("A", "A"), ("B", "B"), ("tie", "B"), ("A", "tie")]:
+            self.assertEqual(debias(*pair), "tie")
+
+    def test_panel_prevalence(self):
+        from panel_judge import agreement
+        self.assertEqual(agreement([(True, True)] * 29 + [(True, False)])[2], 0)
+        self.assertIsNone(agreement([(False, False)])[2])
+        with self.assertRaises(ValueError):
+            agreement([(False, None)])
+
+    def test_overlap_units(self):
+        from check_contamination import audit, matches
+        data = {1: {"prompt": "Ａ   bcdefgh"}, 2: {"prompt": "a bcdefgh"}}
+        self.assertEqual(audit(data, data)[:2], (1, [0, 1, 1, 0]))
+        self.assertEqual(matches("abcdefghijklm", "ABCDEFGHIJKLM"), [True, 1, 1])
+        self.assertEqual(matches("abc", "xyz"), [False, None, None])
+
+    def test_stress_flip_vs_correctness(self):
+        from stress_test import summarize
+        result = summarize([("q", True, False, False), ("q", True, False, True)])
+        self.assertEqual((result["questions"], result["flip"], result["loss"],
+                          result["fixed"], result["broken"]), (1, 1, 2, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ pairs = [
 repeat = ["cal-030", "cal-004", "cal-026", "cal-014", "cal-016", "cal-009"]
 
 
-def load():
+def load(history=False):
     cases = {}
     for line in source.read_text(encoding="utf-8").splitlines():
         case = json.loads(line)
@@ -50,6 +50,9 @@ def load():
     }
     if output.exists():
         data = json.loads(output.read_text(encoding="utf-8"))
+        if history:
+            print("历史配置", data["config"])
+            config["grader_version"] = data["config"]["grader_version"]
         if data["config"] != config or data["snapshot"] != snapshot:
             raise ValueError("数据或版本变化，请先重命名旧 runs/judge_bias_results.json，再重新运行。")
     else:
@@ -185,6 +188,10 @@ def ranks(values):
     return [ordered.index(value) + (ordered.count(value) + 1) / 2 for value in values]
 
 
+def debias(before, after):
+    return before if before == {"A": "B", "B": "A", "tie": "tie"}[after] else "tie"
+
+
 def report(cases, data):
     human = data["human_scores"]
     judge = data["judge_scores"]
@@ -202,6 +209,7 @@ def report(cases, data):
     ])
 
     complete = flip = first = second = ties = correct = 0
+    decisions = {"A": 0, "B": 0, "tie": 0}
     for good, bad in pairs:
         normal = data["position"].get(good + ":AB")
         swapped = data["position"].get(good + ":BA")
@@ -209,6 +217,7 @@ def report(cases, data):
             continue
         before = normal["winner"]
         after = swapped["winner"]
+        decisions[debias(before, after)] += 1
         changed = before != {"A": "B", "B": "A", "tie": "tie"}[after]
         complete += 1
         flip += changed
@@ -223,6 +232,8 @@ def report(cases, data):
         "选择人工通过答案:", correct, "/", 2 * complete,
     )
 
+    print("换序合并（A 为人工通过答案）", decisions)
+    print("量表各档频数", {i: (labels.count(i), scores.count(i)) for i in range(1, 6)})
     diffs = []
     for name in repeat:
         original = data["length"].get(name + ":original")
@@ -249,5 +260,5 @@ if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         print("python scripts/bias.py label|run|report")
     else:
-        cases, data = load()
+        cases, data = load(history=sys.argv[1] == "report")
         commands[sys.argv[1]](cases, data)

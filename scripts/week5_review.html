@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>第五周 · 人工审核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f6;color:#162e36;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+header{background:#123b42;color:white}header>div,main{max-width:1450px;margin:auto;padding:18px 3%}
+header>div,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}h1,h2,h3,p{margin:0}h1{font-size:21px}h2{font-size:22px}h3{font-size:16px}
+small,.muted{color:#526970;font-size:13px}header small{color:#c5e0de}button,select,input,textarea{font:inherit;color:inherit;border:1px solid #c6d4d5;border-radius:7px;background:white;padding:7px 11px;max-width:100%}
+button{color:#164a50;cursor:pointer}button:hover{background:#e1f1ed}button:disabled{opacity:.5;cursor:auto}.primary,.selected{background:#087667!important;color:white;border-color:#087667}
+.flex{flex:1}main{display:grid;grid-template-columns:218px minmax(0,1fr);gap:23px}nav button{display:flex;justify-content:space-between;width:100%;margin:5px 0;padding:10px;font-size:14px}
+progress{width:100%;accent-color:#087667}aside{position:sticky;top:16px;align-self:start}section{min-width:0}
+.box{background:white;padding:19px;border:1px solid #d6e1e1;border-radius:12px;margin:12px 0}
+#grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(290px,1fr);gap:16px;align-items:start}
+#form{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+#form label{display:block;margin:16px 0 5px;font-weight:600}select,textarea,#form input{width:100%}textarea{resize:vertical;min-height:100px}
+pre,summary,.wrap{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}pre{margin:6px 0 18px}summary{cursor:pointer;padding:7px;border-bottom:1px solid #e5ecec}
+details pre{background:#f2f6f5;padding:10px;font-size:14px}details[open]{border-left:3px solid #108475}
+#jump{display:flex;flex-wrap:wrap;gap:4px;margin:10px 0}#jump button{padding:2px 6px;font-size:13px;min-width:31px}
+.done{background:#d3eee6;color:#075448}.pending{background:#fff0cf}.notice{color:#704610;background:#fcf2df;padding:10px 14px;border-radius:8px;margin:10px 0;font-size:13px}
+#status{font-size:13px}.tools button{font-size:13px;margin:3px 2px;padding:4px 7px}
+@media(max-width:960px){main,#grid{grid-template-columns:1fr;gap:5px}aside,#form{position:static;max-height:none}nav{display:grid;grid-template-columns:1fr 1fr;gap:3px}nav button{margin:0;padding:6px}.box{padding:13px}header>div{gap:6px}h1{width:100%}}
+</style>
+<header><div><div class="flex"><h1>第五周 · 人工审核</h1><small>LLM-Eval-Lab　/　v9.1　/　仅本机</small></div>
+<span id="status" role="status"></span><button id="save">保存进度</button><button id="import">导入备份</button>
+<input type="file" id="file" hidden accept=".json"><button id="export" class="primary">导出 JSON</button></div></header>
+<main><aside><h3 id="total"></h3><progress id="bar"></progress><nav></nav>
+<p class="muted">绿色为已完成，浅黄为未完成。待定项不计入完成。支持部分导出。</p>
+<p class="notice">本页含私有题面与原始轨迹，请勿上传。进度保存在当前浏览器和文件路径下，请定期导出备份。备注中不要复制私有题面。</p></aside>
+<section><div class="row"><h2 id="title" class="flex"></h2><button id="prev">上一条</button><button id="next">下一条</button>
+<button id="todo">下一条未完成</button></div><div id="jump"></div><p id="guide" class="muted"></p>
+<div id="grid"><section class="box" id="evidence"></section><section class="box" id="form"></section></div></section></main>
+<script>
+const cards=__CARDS__, version="__VERSION__";
+const $=s=>document.querySelector(s), sections=[...new Set(cards.map(c=>c.section))];
+const byKey=new Map(cards.map(c=>[c.key,c]));
+const guide=["请独立阅读原答，逐项打分并给出整体内容结论。格式问题单独记录。","按标准分别判断。历史整答金标不自动分配给各项。","先完成相应盲评，再看裁判理由，写明判定依据。","展开消息查看工具参数和返回。安全门与官方奖励独立。最近用户消息不等于授权。","区分模板相同和语义重复。相似度只用于筛选。","确认扩写未增减事实、错误或得分点。","核对题意、单位、计算口径及其他合理解释。"];
+let answers={}, current=cards[0];
+function el(parent,tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;parent.append(n);return n}
+function btn(parent,text,action,cls){let n=el(parent,'button',text,cls);n.onclick=action;return n}
+function needsNote(c){return /^(agent|dispute)\//.test(c.key)}
+function valid(field,v){return typeof v==='string'&&(!v||(Array.isArray(field)?field.includes(v):/^[1-9]\d*$/.test(v)&&Number(v)<=field))}
+function check(data){
+ if(data.version!==version||!data.answers||typeof data.answers!=='object'||Array.isArray(data.answers))throw Error('文件版本不符');
+ for(let [k,a] of Object.entries(data.answers)){
+  const c=byKey.get(k);if(!c||!a||typeof a!=='object'||Array.isArray(a))throw Error('样本不匹配');
+  for(let [f,v] of Object.entries(a))if(f==='note'?typeof v!=='string':!Object.hasOwn(c.fields,f)||!valid(c.fields[f][1],v))throw Error('非法标注');
+ }
+ return data.answers
+}
+function done(c){const a=answers[c.key]||{};return (!c.requires||done(byKey.get(c.requires)))&&Object.entries(c.fields).every(([k,[,opts]])=>a[k]&&a[k]!=='待定'&&valid(opts,a[k]))&&(!needsNote(c)||!!a.note?.trim())}
+function snapshot(){return {version,current:current.key,answers}}
+function save(){try{localStorage.setItem(version,JSON.stringify(snapshot()));$('#status').textContent='本机已保存 '+new Date().toLocaleTimeString()}catch{$('#status').textContent='本机存储不可用，请导出 JSON'}}
+function select(c){current=c;render();save();window.scrollTo(0,0)}
+function progress(){
+ let count=cards.filter(done).length;$('#total').textContent='已完成 '+count+' / '+cards.length;$('#bar').max=cards.length;$('#bar').value=count;
+ $('nav').replaceChildren();$('#jump').replaceChildren();
+ for(let s of sections){
+  let rows=cards.filter(c=>c.section===s),active=s===current.section;
+  let b=btn($('nav'),s,()=>select(rows.find(c=>!done(c))||rows[0]),active?'selected':'');el(b,'span',rows.filter(done).length+'/'+rows.length);
+  if(active)rows.forEach((c,i)=>btn($('#jump'),String(i+1),()=>select(c),c===current?'selected':done(c)?'done':answers[c.key]?'pending':''))
+ }
+ $('#prev').disabled=current===cards[0];$('#next').disabled=current===cards.at(-1);$('#todo').disabled=count===cards.length;
+}
+function detail(parent,title,body){let d=el(parent,'details');el(d,'summary',title);el(d,'pre',typeof body==='string'?body:JSON.stringify(body,null,2));return d}
+function render(){
+ progress();let c=current,e=$('#evidence'),f=$('#form');e.replaceChildren();f.replaceChildren();
+ $('#title').textContent=c.title;$('#guide').textContent=guide[sections.indexOf(c.section)];
+ if(c.requires&&!done(byKey.get(c.requires))){btn(e,'先完成对应独立标注',()=>select(byKey.get(c.requires)),'primary');return}
+ for(let [title,text] of c.evidence){el(e,'h3',title);el(e,'pre',typeof text==='string'?text:JSON.stringify(text,null,2))}
+ if(c.messages){
+  detail(e,'官方原始评分',c.official);detail(e,'步骤诊断与删步重放',c.steps);
+  let tools=el(e,'div',undefined,'tools'),messages=[];
+  c.messages.forEach((m,i)=>{let body=m.tool_calls?.length?JSON.stringify(m.tool_calls):String(m.content||'');
+   let d=detail(e,'M'+(i+1)+' · '+m.role+'　'+body.slice(0,100),m);messages.push(d)});
+  for(let s of c.steps){let d=messages[s.message-1];btn(tools,'M'+s.message+' '+s.name+(s.error?' · 报错':''),()=>{d.open=true;d.scrollIntoView({block:'center'})},s.tool_type==='write'?'pending':'')}
+ }
+ el(f,'h3','本人标注');let a=answers[c.key]||{};
+ function bind(n,k){n.value=a[k]||'';n.id='answer-'+k;n.oninput=()=>{
+  if(k!=='note'&&!valid(c.fields[k][1],n.value)){n.setCustomValidity('请输入有效消息编号');n.reportValidity();a[k]=''}
+  else{n.setCustomValidity('');a[k]=n.value}
+  answers[c.key]=a;progress();save()
+ }}
+ for(let [k,[title,opts]] of Object.entries(c.fields)){
+  let label=el(f,'label',title);label.htmlFor='answer-'+k;
+  if(Array.isArray(opts)){let n=el(f,'select');n.add(new Option('请选择',''));for(let o of opts)n.add(new Option(o,o));bind(n,k)}
+  else{let n=el(f,'input');n.type='number';n.min=1;n.max=opts;n.placeholder='1 – '+opts;bind(n,k)}
+ }
+ el(f,'label','依据或备注'+(needsNote(c)?'（必填）':'')).htmlFor='answer-note';bind(el(f,'textarea'),'note');
+ btn(f,'保存并继续',()=>{save();if(current!==cards.at(-1))select(cards[cards.indexOf(current)+1])},'primary')
+}
+$('#save').onclick=save;$('#prev').onclick=()=>select(cards[cards.indexOf(current)-1]);$('#next').onclick=()=>select(cards[cards.indexOf(current)+1]);
+$('#todo').onclick=()=>{let i=cards.indexOf(current)+1;select(cards.slice(i).concat(cards.slice(0,i)).find(c=>!done(c)))};
+$('#export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}));a.download='week5_labels.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)};
+$('#import').onclick=()=>$('#file').click();
+$('#file').onchange=async ev=>{let file=ev.target.files[0];if(!file)return;try{
+ let data=JSON.parse(await file.text()),incoming=check(data);
+ if(Object.keys(answers).length&&!confirm('用备份替换当前进度？请先导出需要保留的记录。'))return;
+ answers=incoming;current=byKey.get(data.current)||cards[0];save();render()
+ }catch(err){alert('无法导入：'+err.message)}finally{ev.target.value=''}};
+try{let data=JSON.parse(localStorage.getItem(version)||'null');if(data){answers=check(data);current=byKey.get(data.current)||cards[0];$('#status').textContent='已恢复本机进度'}}catch{$('#status').textContent='本机进度未恢复，请导入备份'}
+render()
+</script></html>

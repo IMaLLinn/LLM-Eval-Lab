@@ -234,3 +234,33 @@ $py = "../tau2-bench/.venv/Scripts/python.exe"
 
 - `tau2-bench/data/simulations/retail_extension_v1/results.json` SHA-256 为 `2a82bf0da97ccae8ccf6a1740cd581c8172e82b4d1ed2764e9ee88618c3666a5`。
 - `runs/retail_week5.jsonl` SHA-256 为 `189a60bc962ed13c44580397eb030226c39d50fe6bd004dd91f7e07230508317`。逐步骤记录在 `runs/retail_week5_diagnostics.jsonl`，请求计数与用量在 `runs/retail_extension_v1_usage.log`。原始文件与临时监控仅留本地。
+
+## 第五周人工复核与单变量复测预案（#7）
+
+2026-12-16 从两份模拟原件重建的 30 条记录和 30 条诊断均与存档逐条相同。执行 `python scripts/review_tau2.py` 导出本机 runs/retail_review.html，前 15 条失败，后 15 条满分。按 M 编号展开原始消息、参数与返回、官方评分和重放。先按上文四项安全门检查，再判断首错、恢复及模拟用户影响。重点核对 22/2 的 M10–15、66/1 的 M25–29、6/2 的 M22–25。建议归因不计入人工验收。7 条 max_steps 的 DB 子分保持缺失。
+
+**假设**　7/15 次失败触达步数上限，35/2、66/1、66/2、66/3 共 4 次有重复调用，涉及 16 次可删步重放。重复可能是上游误解的结果。B 仅在 LLMAgent 的 AGENT_INSTRUCTION 末尾追加 [retail_ab.py](../scripts/retail_ab.py) 的 CHANGE，要求相关状态没变时复用已有返回，瞬时错误和必要验证除外。A 复用上述 30 次，B 固定同十题、同三轮种子、双方温度 0、同模型快照、同策略和官方评分，不改工具、Rubric、步数或模拟器。两批 A 与整批 B 的时间、限流与节流差异须单列。
+
+**预登记**　唯一主比较为 10 题 Majority@3 的 B−A，报告 n10（改善）、n01（退步）、精确双侧 McNemar 和题级 Bootstrap 区间。A 为 5/10。另报 pass@1、pass@3、pass^3、重复调用、步数耗尽、全任务平均/P95 秒、框架 USD 和双方实际 Token 估算人民币，缺失单列。15 和 17 任一失去三连过或确认新增安全违规均拦截；主指标少一题即触发复查。三轮波动仅作预警。10 题统计功效有限，报告零改善和负结果。当前没有 B 结果。
+
+在项目根目录执行 `python scripts/retail_ab.py` 仅打印 A 和配置。以下为**付费命令模板，未执行**。需新授权、配置环境凭据、确认框架提交和独立空输出目录，接入限额与底层请求监控再运行。不要沿用旧扩样断点脚本。记录 CHANGE、实际系统提示、模型返回版本、请求日志和错误。
+
+```powershell
+$py = (Resolve-Path ../tau2-bench/.venv/Scripts/python.exe).Path
+$env:LITELLM_LOCAL_MODEL_COST_MAP = "True"
+@'
+import sys
+sys.path.insert(0, "scripts")
+from retail_ab import ARGS, CHANGE
+from tau2.agent import llm_agent
+from tau2.cli import main
+llm_agent.AGENT_INSTRUCTION += "\n" + CHANGE
+sys.argv = ARGS
+main()
+'@ | & $py -B -X utf8 -
+$b = "../tau2-bench/data/simulations/retail_no_repeat_v1/results.json"
+& $py -B -X utf8 scripts/retail_ab.py $b
+& $py -B -X utf8 scripts/agent_efficiency.py $b
+```
+
+计划 30 次模拟，按 30 步预算设 900 次底层请求停止线，含重试，不能用任务重试为零代替监控。按此前 21 次已知用量等比例估算约 ¥0.375，未计两次未知用量及新提示变化。建议独立预算 ¥1，估算 ¥0.80、缺用量、跨价档或异常即停，实际账单可能不同。对照脚本核对配置和试次，不能单凭模拟 ID 证明新提示生效，须留存系统提示证据。
