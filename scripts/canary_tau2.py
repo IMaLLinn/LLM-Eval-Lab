@@ -4,6 +4,11 @@ import os
 from copy import deepcopy
 from pathlib import Path
 
+if __package__:
+    from .parse_tau2 import parse_results
+else:
+    from parse_tau2 import parse_results
+
 
 def evaluate(task, sim, strict_replay):
     from tau2.data_model.simulation import SimulationRun
@@ -18,9 +23,7 @@ def evaluate(task, sim, strict_replay):
         domain="retail",
         strict_replay=strict_replay,
     )
-    if result.db_check is None:
-        raise ValueError("缺少数据库评分")
-    return result.db_check.db_reward
+    return result
 
 
 def tool_pair_indices(messages, name):
@@ -93,8 +96,18 @@ def run_canaries(filename):
     ]
     passed = 0
     for name, simulation, expected, strict_replay in cases:
-        actual = evaluate(task, simulation, strict_replay)
-        success = actual == expected
+        result = evaluate(task, simulation, strict_replay)
+        simulation["reward_info"] = result.model_dump(mode="json")
+        sample = {
+            "info": {**data["info"], "num_trials": 1},
+            "tasks": [{"id": "0"}],
+            "simulations": [{**simulation, "trial": 0}],
+        }
+        row, = parse_results(sample, None)
+        actual = result.db_check.db_reward
+        success = actual == expected and row["grading"] == {
+            "pass": bool(expected), "reward": expected, "db_match": bool(expected),
+        }
         passed += int(success)
         print(f"{name}: expected={expected}, actual={actual}, {'PASS' if success else 'FAIL'}")
 
